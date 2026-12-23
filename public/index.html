@@ -1,0 +1,162 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AFK panel</title>
+<link rel="manifest" href="/manifest.json" crossorigin="use-credentials"><link rel="apple-touch-icon" href="/icon-192.png"><meta name="theme-color" content="#2f7d4f">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9efe8,#18211d);--card:light-dark(#fff,#222e29);--ink:light-dark(#18261f,#e4eee7);--go:#2f7d4f}
+body{font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink);max-width:60rem;margin:auto;padding:1rem}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(17rem,1fr));gap:1rem}
+section{background:var(--card);padding:1rem;border-top:4px solid var(--go)}
+input,button{font:inherit;padding:.4rem;box-sizing:border-box}
+label{display:block;margin-bottom:.5rem}label input:not([type=checkbox]){display:block;width:100%}
+button{cursor:pointer}.bot{border-bottom:1px solid #8886;padding:.5rem 0}
+#log{height:18rem;overflow:auto;font:13px/1.5 monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+#error{color:#d0453a}
+</style>
+<h1>AFK panel</h1>
+<main>
+<section><form id="start">
+<label>Username or Microsoft email<input name="username" required></label>
+<label>Server address<input name="host" placeholder="play.example.net:25565" required></label>
+<label>Version (empty detects it)<input name="version" placeholder="1.20.1"></label>
+<label><input type="checkbox" name="online" checked> Sign in with Microsoft</label>
+<label><input type="checkbox" name="reconnect" checked> Reconnect if disconnected</label>
+<label>Anti-AFK every (seconds, 0 is off)<input name="antiAfk" type="number" min="0" value="30"></label>
+<label>Send on join (message or /command)<input name="joinMessage"></label>
+<label>Repeat this message<input name="message"></label>
+<label>Repeat every (seconds)<input name="every" type="number" min="0" value="60"></label>
+<p><button type="button" id="repeatSwitch" aria-pressed="false">Repeat message: OFF</button></p>
+<button>Connect</button> <span id="error" role="alert"></span>
+</form></section>
+<section><div id="bots"></div><iframe id="screen" title="3D game view" hidden style="width:100%;aspect-ratio:16/9;border:0"></iframe><div id="pad" hidden>
+<p>Hold to move: <button data-move="forward">W</button> <button data-move="left">A</button> <button data-move="back">S</button> <button data-move="right">D</button> <button data-move="jump">Jump</button> <button data-move="sprint">Sprint</button></p>
+<p>Look: <button data-look="0.26,0">←</button> <button data-look="-0.26,0">→</button> <button data-look="0,0.2">↑</button> <button data-look="0,-0.2">↓</button> <button data-act="hit">Hit</button> <button data-act="use">Use</button></p>
+<p>Keys: WASD, Space, Shift sprints, arrows look, F hit, E use, 1–9 hotbar. Click outside the 3D view first.</p>
+</div><div id="log" aria-live="polite"></div>
+<form id="say"><select id="who" aria-label="Bot"></select> <input id="text" aria-label="Chat message" placeholder="Chat or /command"> <button>Send</button></form></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+async function api(action, data) {
+  const r = await fetch('/api/' + action, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
+  $('error').textContent = r.ok ? '' : await r.text();
+}
+let repeatOn = false, current = [];
+const formName = () => $('start').username.value.trim();
+function showSwitch() {
+  $('repeatSwitch').textContent = `Repeat message: ${repeatOn ? 'ON' : 'OFF'}`;
+  $('repeatSwitch').setAttribute('aria-pressed', repeatOn);
+}
+$('repeatSwitch').onclick = () => {
+  const f = $('start'), message = f.message.value, every = Number(f.every.value);
+  if (!repeatOn && !(message.trim() && every > 0)) {
+    $('error').textContent = 'Type a message and set the seconds above 0 first.';
+    return;
+  }
+  repeatOn = !repeatOn;
+  $('error').textContent = '';
+  showSwitch();
+  if (current.some(b => b.name === formName())) api('repeat', {name:formName(), on:repeatOn, message, every});
+};
+// Apply edits to the text or seconds while the message is already on.
+$('start').message.onchange = $('start').every.onchange = () => {
+  const f = $('start');
+  if (repeatOn && current.some(b => b.name === formName())) api('repeat', {name:formName(), on:true, message:f.message.value, every:Number(f.every.value)});
+};
+$('start').onsubmit = e => {
+  e.preventDefault();
+  const f = e.target, data = Object.fromEntries(new FormData(f));
+  data.online = f.online.checked; data.reconnect = f.reconnect.checked;
+  data.repeatOn = repeatOn;
+  api('start', data);
+};
+$('say').onsubmit = e => {
+  e.preventDefault();
+  if ($('text').value) api('chat', {name:$('who').value, text:$('text').value});
+  $('text').value = '';
+};
+function showScreen(bots) {
+  const b = bots.find(x => x.viewPort && x.name === $('who').value) || bots.find(x => x.viewPort);
+  const frame = $('screen'), url = b ? `http://${location.hostname}:${b.viewPort}` : '';
+  frame.hidden = !b;
+  $('pad').hidden = !b;
+  frame.dataset.name = b ? b.name : '';
+  if (frame.dataset.url !== url) { frame.dataset.url = url; frame.src = url || 'about:blank'; }
+}
+function render(bots) {
+  current = bots;
+  const mine = bots.find(b => b.name === formName());
+  if (mine) { repeatOn = mine.repeat; showSwitch(); }
+  const chosen = $('who').value;
+  $('who').replaceChildren(...bots.map(b => new Option(b.name)));
+  if (bots.some(b => b.name === chosen)) $('who').value = chosen;
+  $('bots').replaceChildren(...bots.map(b => {
+    const row = document.createElement('div');
+    row.className = 'bot';
+    row.append(`${b.name} on ${b.host}: ${b.state}` + (b.state === 'online' ? `, health ${Math.round(b.health)}, food ${b.food}` : ''), document.createElement('br'));
+    for (const [label, action] of [['Disconnect','stop'],[b.sneaking ? 'Stop sneaking' : 'Sneak','sneak'],['Drop all items','drop'],[b.viewPort ? 'Close 3D view' : '3D view','view3d']]) {
+      const button = document.createElement('button');
+      button.textContent = label;
+      button.onclick = () => api(action, {name:b.name});
+      row.append(button, ' ');
+    }
+    if (b.canRepeat) {
+      const toggle = document.createElement('button');
+      toggle.textContent = `Repeat message: ${b.repeat ? 'ON' : 'OFF'}`;
+      toggle.setAttribute('aria-pressed', b.repeat);
+      toggle.onclick = () => api('repeat', {name:b.name});
+      row.append(toggle);
+    }
+    if (b.state === 'online' && b.hotbar.length) {
+      const hand = document.createElement('div');
+      hand.textContent = `In hand: ${b.hotbar[b.slot] || 'nothing'}`;
+      row.append(hand);
+      b.hotbar.forEach((item, i) => {
+        const button = document.createElement('button');
+        button.textContent = `${i + 1}. ${item || 'empty'}`;
+        button.setAttribute('aria-pressed', i === b.slot);
+        if (i === b.slot) button.style.outline = '3px solid var(--go)';
+        button.onclick = () => api('act', {name:b.name, slot:i});
+        row.append(button, ' ');
+      });
+    }
+    return row;
+  }));
+  showScreen(bots);
+  $('who').onchange = () => showScreen(bots);
+  if (!bots.length) $('bots').textContent = 'No bots yet. Fill in the form and connect.';
+}
+const target = () => $('screen').dataset.name;
+const move = (key, on) => target() && api('control', {name:target(), key, on});
+const look = (yaw, pitch) => target() && api('look', {name:target(), yaw, pitch});
+const act = data => target() && api('act', {name:target(), ...data});
+const release = () => target() && api('release', {name:target()});
+for (const el of document.querySelectorAll('[data-move]')) {
+  el.style.touchAction = 'none';
+  el.onpointerdown = () => move(el.dataset.move, true);
+  el.onpointerup = el.onpointerleave = el.onpointercancel = () => move(el.dataset.move, false);
+}
+for (const el of document.querySelectorAll('[data-look]')) el.onclick = () => look(...el.dataset.look.split(',').map(Number));
+for (const el of document.querySelectorAll('[data-act]')) el.onclick = () => act({type:el.dataset.act});
+const moves = {KeyW:'forward', KeyA:'left', KeyS:'back', KeyD:'right', Space:'jump', ShiftLeft:'sprint'};
+const looks = {ArrowLeft:[.26,0], ArrowRight:[-.26,0], ArrowUp:[0,.2], ArrowDown:[0,-.2]};
+function key(e, on) {
+  if (!target() || e.metaKey || e.ctrlKey || e.target.matches('input,select')) return;
+  if (moves[e.code]) { e.preventDefault(); if (!e.repeat) move(moves[e.code], on); return; }
+  if (!on) return;
+  if (looks[e.code]) { e.preventDefault(); look(...looks[e.code]); }
+  else if (e.code === 'KeyF' && !e.repeat) act({type:'hit'});
+  else if (e.code === 'KeyE' && !e.repeat) act({type:'use'});
+  else if (/^Digit[1-9]$/.test(e.code)) act({slot:Number(e.code[5]) - 1});
+}
+onkeydown = e => key(e, true);
+onkeyup = e => key(e, false);
+onblur = release; // never leave the bot walking when you switch away
+new EventSource('/events').onmessage = e => {
+  const {type, data} = JSON.parse(e.data);
+  if (type === 'bots') return render(data);
+  const line = document.createElement('div');
+  line.textContent = `${new Date(data.time).toLocaleTimeString()} [${data.name}] ${data.text}`;
+  $('log').append(line);
+  while ($('log').children.length > 300) $('log').firstChild.remove();
+  $('log').scrollTop = $('log').scrollHeight;
+};
+</script>

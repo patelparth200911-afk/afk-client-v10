@@ -1,0 +1,8 @@
+{
+  "name": "afk-web",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "mineflayer": "^4.20.1", "prismarine-viewer": "^1.33.0", "canvas": "^3.1.0" },
+  "engines": { "node": ">=22" }
+}
